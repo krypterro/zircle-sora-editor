@@ -100,7 +100,8 @@ public class IndentRange {
         RangesCollector result = new RangesCollector(/*tabSize*/);
 
         List<PreviousRegion> previousRegions = new ArrayList<>();
-        int line = model.getLineCount() + 1;
+        // Zero-based line indexes: the sentinel is one past the final valid line.
+        int line = model.getLineCount();
         // sentinel, to make sure there's at least one entry
         previousRegions.add(new PreviousRegion(-1, line, line));
 

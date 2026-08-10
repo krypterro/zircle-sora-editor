@@ -274,14 +274,18 @@ public final class CodeFoldManager {
         if (region == null) {
             return false;
         }
+        int endLine = Math.min(region.endLine, getLastDocumentLine());
+        if (line >= endLine) {
+            return false;
+        }
         // Remove any existing folds fully inside the new fold to keep the list disjoint
         for (int i = folds.size() - 1; i >= 0; i--) {
             var fold = folds.get(i);
-            if (fold.startLine > region.startLine && fold.endLine < region.endLine) {
+            if (fold.startLine > region.startLine && fold.endLine < endLine) {
                 folds.remove(i);
             }
         }
-        folds.add(new FoldRange(region.startLine, region.endLine));
+        folds.add(new FoldRange(region.startLine, endLine));
         folds.sort((a, b) -> Integer.compare(a.startLine, b.startLine));
         notifyChanged();
         return true;
@@ -317,14 +321,20 @@ public final class CodeFoldManager {
         }
         folds.clear();
         int lastEnd = -1;
+        int lastDocumentLine = getLastDocumentLine();
         for (var region : regions) {
-            if (region.startLine <= lastEnd) {
-                // This region is nested inside the fold we just added; folding it too
-                // would double-count hidden lines. Skip.
+            if (region.startLine > lastDocumentLine) {
+                break;
+            }
+            int endLine = Math.min(region.endLine, lastDocumentLine);
+            if (region.startLine >= endLine || region.startLine <= lastEnd) {
+                // This region is outside the current document, too short to fold, or
+                // nested inside the fold we just added. Folding it too would either
+                // create invalid layout rows or double-count hidden lines.
                 continue;
             }
-            folds.add(new FoldRange(region.startLine, region.endLine));
-            lastEnd = region.endLine;
+            folds.add(new FoldRange(region.startLine, endLine));
+            lastEnd = endLine;
         }
         if (!folds.isEmpty()) {
             notifyChanged();
@@ -406,6 +416,10 @@ public final class CodeFoldManager {
 
     public void setListener(@Nullable OnFoldStateChangeListener listener) {
         this.listener = listener;
+    }
+
+    private int getLastDocumentLine() {
+        return editor == null ? Integer.MAX_VALUE : Math.max(0, editor.getText().getLineCount() - 1);
     }
 
     private void notifyChanged() {
