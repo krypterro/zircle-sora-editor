@@ -138,6 +138,7 @@ public class EditorRenderer {
     private volatile long displayTimestamp;
     private Paint.FontMetricsInt metricsLineNumber;
     private Paint.FontMetricsInt metricsGraph;
+    private android.graphics.Paint foldPaint;
     private int cachedGutterWidth;
     private Cursor cursor;
     protected ContentLine lineBuf;
@@ -463,10 +464,11 @@ public class EditorRenderer {
 
         float lineNumberWidth = editor.measureLineNumber(); // include line number margin
         var sideIconWidth = hasSideHintIcons() ? editor.getRowHeight() : 0f;
+        var foldWidth = editor.getFoldManager().isEnabledForRegions() ? editor.getRowHeight() : 0f;
         float offsetX = -editor.getOffsetX() + editor.measureTextRegionOffset();
         float textOffset = offsetX;
 
-        var gutterWidth = (int) (lineNumberWidth + sideIconWidth + editor.getDividerWidth() + editor.getDividerMarginLeft() + editor.getDividerMarginRight());
+        var gutterWidth = (int) (foldWidth + lineNumberWidth + sideIconWidth + editor.getDividerWidth() + editor.getDividerMarginLeft() + editor.getDividerMarginRight());
         if (editor.isWordwrap()) {
             if (cachedGutterWidth == 0) {
                 cachedGutterWidth = gutterWidth;
@@ -512,6 +514,7 @@ public class EditorRenderer {
         drawRows(canvas, textOffset, postDrawLineNumbers, postDrawCursor, postDrawCurrentLines, firstLn);
         patchHighlightedDelimiters(canvas, textOffset);
         drawDiagnosticIndicators(canvas, offsetX);
+        drawFoldPlaceholders(canvas, textOffset);
         canvas.restore();
 
         offsetX = -editor.getOffsetX();
@@ -519,7 +522,7 @@ public class EditorRenderer {
         int currentLineNumber = cursor.isSelected() ? -1 : cursor.getLeftLine();
 
         if (lineNumberNotPinned) {
-            drawLineNumberBackground(canvas, offsetX, lineNumberWidth + sideIconWidth + editor.getDividerMarginLeft(), color.getColor(EditorColorScheme.LINE_NUMBER_BACKGROUND));
+            drawLineNumberBackground(canvas, offsetX, foldWidth + lineNumberWidth + sideIconWidth + editor.getDividerMarginLeft(), color.getColor(EditorColorScheme.LINE_NUMBER_BACKGROUND));
             int lineNumberColor = editor.getColorScheme().getColor(EditorColorScheme.LINE_NUMBER);
             int currentLineBgColor = editor.getColorScheme().getColor(EditorColorScheme.CURRENT_LINE);
             if (editor.getCursorAnimator().isRunning() && editor.isHighlightCurrentLine() && editor.isEditable()) {
@@ -537,10 +540,11 @@ public class EditorRenderer {
             }
             // User defined gutter background
             drawUserGutterBackground(canvas, (int) (textOffset - editor.getDividerMarginRight()));
-            drawSideIcons(canvas, offsetX + lineNumberWidth);
+            drawFoldMarkers(canvas, offsetX);
+            drawSideIcons(canvas, offsetX + foldWidth + lineNumberWidth);
             canvas.restore();
 
-            drawDivider(canvas, offsetX + lineNumberWidth + sideIconWidth + editor.getDividerMarginLeft(), color.getColor(EditorColorScheme.LINE_DIVIDER));
+            drawDivider(canvas, offsetX + foldWidth + lineNumberWidth + sideIconWidth + editor.getDividerMarginLeft(), color.getColor(EditorColorScheme.LINE_DIVIDER));
 
             canvas.save();
             canvas.clipRect(0, stuckLineBottom, editor.getWidth(), editor.getHeight());
@@ -559,18 +563,18 @@ public class EditorRenderer {
                 var text = Integer.toString(firstLn.value + 1);
                 switch (editor.getLineNumberAlign()) {
                     case LEFT:
-                        canvas.drawText(text, offsetX, y, paintOther);
+                        canvas.drawText(text, offsetX + foldWidth, y, paintOther);
                         break;
                     case RIGHT:
-                        canvas.drawText(text, offsetX + lineNumberWidth, y, paintOther);
+                        canvas.drawText(text, offsetX + foldWidth + lineNumberWidth, y, paintOther);
                         break;
                     case CENTER:
-                        canvas.drawText(text, offsetX + (lineNumberWidth + editor.getDividerMarginLeft()) / 2f, y, paintOther);
+                        canvas.drawText(text, offsetX + foldWidth + (lineNumberWidth + editor.getDividerMarginLeft()) / 2f, y, paintOther);
                 }
             }
             for (int i = 0; i < postDrawLineNumbers.size(); i++) {
                 long packed = postDrawLineNumbers.get(i);
-                drawLineNumber(canvas, IntPair.getFirst(packed), IntPair.getSecond(packed), offsetX, lineNumberWidth, IntPair.getFirst(packed) == currentLineNumber ? color.getColor(EditorColorScheme.LINE_NUMBER_CURRENT) : lineNumberColor);
+                drawLineNumber(canvas, IntPair.getFirst(packed), IntPair.getSecond(packed), offsetX + foldWidth, lineNumberWidth, IntPair.getFirst(packed) == currentLineNumber ? color.getColor(EditorColorScheme.LINE_NUMBER_CURRENT) : lineNumberColor);
             }
             canvas.restore();
         }
@@ -597,7 +601,7 @@ public class EditorRenderer {
         drawStuckLines(canvas, stuckLines, textOffset);
 
         if (editor.isLineNumberEnabled() && !lineNumberNotPinned) {
-            drawLineNumberBackground(canvas, 0, lineNumberWidth + sideIconWidth + editor.getDividerMarginLeft(), color.getColor(EditorColorScheme.LINE_NUMBER_BACKGROUND));
+            drawLineNumberBackground(canvas, 0, foldWidth + lineNumberWidth + sideIconWidth + editor.getDividerMarginLeft(), color.getColor(EditorColorScheme.LINE_NUMBER_BACKGROUND));
 
             canvas.save();
             canvas.clipRect(0, stuckLineBottom, editor.getWidth(), editor.getHeight());
@@ -614,16 +618,17 @@ public class EditorRenderer {
                 drawRowBackground(canvas, currentLineBgColor, postDrawCurrentLines.get(i), (int) (textOffset - editor.getDividerMarginRight() + editor.getOffsetX()));
             }
             drawUserGutterBackground(canvas, (int) (textOffset - editor.getDividerMarginRight() + editor.getOffsetX()));
-            drawSideIcons(canvas, lineNumberWidth);
+            drawFoldMarkers(canvas, 0);
+            drawSideIcons(canvas, foldWidth + lineNumberWidth);
             canvas.restore();
 
-            drawDivider(canvas, lineNumberWidth + sideIconWidth + editor.getDividerMarginLeft(), color.getColor(EditorColorScheme.LINE_DIVIDER));
+            drawDivider(canvas, foldWidth + lineNumberWidth + sideIconWidth + editor.getDividerMarginLeft(), color.getColor(EditorColorScheme.LINE_DIVIDER));
 
             canvas.save();
             canvas.clipRect(0, stuckLineBottom, editor.getWidth(), editor.getHeight());
             for (int i = 0; i < postDrawLineNumbers.size(); i++) {
                 long packed = postDrawLineNumbers.get(i);
-                drawLineNumber(canvas, IntPair.getFirst(packed), IntPair.getSecond(packed), 0, lineNumberWidth, IntPair.getFirst(packed) == currentLineNumber ? color.getColor(EditorColorScheme.LINE_NUMBER_CURRENT) : lineNumberColor);
+                drawLineNumber(canvas, IntPair.getFirst(packed), IntPair.getSecond(packed), foldWidth, lineNumberWidth, IntPair.getFirst(packed) == currentLineNumber ? color.getColor(EditorColorScheme.LINE_NUMBER_CURRENT) : lineNumberColor);
             }
             canvas.restore();
         }
@@ -656,6 +661,7 @@ public class EditorRenderer {
         if (candidates == null || candidates.isEmpty() || !editor.isLineNumberEnabled()) {
             return;
         }
+        var foldWidth = editor.getFoldManager().isEnabledForRegions() ? editor.getRowHeight() : 0f;
         var cursor = editor.getCursor();
         var currentLine = cursor.isSelected() ? -1 : cursor.getLeftLine();
         canvas.save();
@@ -677,15 +683,15 @@ public class EditorRenderer {
             if (currentLine == line || color != 0) {
                 tmpRect.top = editor.getRowTop(i) - offsetY;
                 tmpRect.bottom = editor.getRowBottom(i) - offsetY - editor.getDpUnit();
-                tmpRect.left = editor.isLineNumberPinned() ? 0 : offset;
-                tmpRect.right = tmpRect.left + editor.measureTextRegionOffset();
+                tmpRect.left = (editor.isLineNumberPinned() ? 0 : offset) + foldWidth;
+                tmpRect.right = tmpRect.left + editor.measureTextRegionOffset() - foldWidth;
                 if (currentLine == line && editor.isHighlightCurrentLine())
                     drawColor(canvas, editor.getColorScheme().getColor(EditorColorScheme.CURRENT_LINE), tmpRect);
                 if (color != 0)
                     drawColor(canvas, color, tmpRect);
             }
             drawLineNumber(canvas, line, i,
-                    editor.isLineNumberPinned() ? 0 : offset, lineNumberWidth,
+                    (editor.isLineNumberPinned() ? 0 : offset) + foldWidth, lineNumberWidth,
                     currentLine == line ? editor.getColorScheme().getColor(EditorColorScheme.LINE_NUMBER_CURRENT) : lineNumberColor);
             if (shouldTranslate) {
                 canvas.restore();
@@ -832,6 +838,97 @@ public class EditorRenderer {
             }
             row++;
         }
+    }
+
+    /**
+     * Draws fold/unfold markers in the gutter column left of the line numbers for
+     * every visible foldable region start. A right-pointing triangle (▸) means the
+     * block is folded, a down-pointing triangle (▾) means it can be folded, matching
+     * the orientation used by VSCode / PyCharm / ACode.
+     *
+     * @param offset x of the fold-marker column (0 when line numbers are pinned,
+     *               {@code -getOffsetX()} when they scroll with the text)
+     */
+    protected void drawFoldMarkers(Canvas canvas, float offset) {
+        var foldManager = editor.getFoldManager();
+        if (!foldManager.isEnabledForRegions()) {
+            return;
+        }
+        getFoldPaint().setColor(editor.getColorScheme().getColor(EditorColorScheme.LINE_NUMBER));
+        var row = editor.getFirstVisibleRow();
+        var itr = editor.getLayout().obtainRowIterator(row);
+        final var size = editor.getRowHeight() * 0.3f;
+        final var columnWidth = editor.getRowHeight();
+        while (row <= editor.getLastVisibleRow() && itr.hasNext()) {
+            var rowInf = itr.next();
+            if (rowInf.isLeadingRow) {
+                int line = rowInf.lineIndex;
+                if (foldManager.isRegionStart(line)) {
+                    boolean folded = foldManager.getFoldAt(line) != null;
+                    float centerY = (editor.getRowTop(row) + editor.getRowBottom(row)) / 2f - editor.getOffsetY();
+                    float left = offset + (columnWidth - size) / 2f;
+                    drawFoldTriangle(canvas, left, centerY, size, folded);
+                }
+            }
+            row++;
+        }
+    }
+
+    protected void drawFoldTriangle(Canvas canvas, float left, float centerY, float size, boolean folded) {
+        var path = new Path();
+        if (folded) {
+            // Right-pointing triangle: collapsed block, click to expand
+            path.moveTo(left, centerY - size / 2f);
+            path.lineTo(left, centerY + size / 2f);
+            path.lineTo(left + size, centerY);
+        } else {
+            // Down-pointing triangle: expanded block, click to collapse
+            path.moveTo(left, centerY - size / 2f);
+            path.lineTo(left + size, centerY - size / 2f);
+            path.lineTo(left + size / 2f, centerY + size / 2f);
+        }
+        path.close();
+        canvas.drawPath(path, getFoldPaint());
+    }
+
+    /**
+     * Draws the "⋯ N lines" placeholder after the text of every folded region start line.
+     */
+    protected void drawFoldPlaceholders(Canvas canvas, float offset) {
+        var foldManager = editor.getFoldManager();
+        if (!foldManager.isEnabledForRegions()) {
+            return;
+        }
+        var folds = foldManager.getFolds();
+        if (folds.isEmpty()) {
+            return;
+        }
+        paintOther.setColor(editor.getColorScheme().getColor(EditorColorScheme.LINE_NUMBER));
+        for (var fold : folds) {
+            int line = fold.startLine;
+            int visibleRow = foldManager.getVisibleRow(line);
+            if (visibleRow < editor.getFirstVisibleRow() || visibleRow > editor.getLastVisibleRow()) {
+                continue;
+            }
+            int hiddenCount = fold.endLine - fold.startLine;
+            var text = "\u22EF " + hiddenCount + (hiddenCount == 1 ? " line" : " lines");
+            var tr = createTextRow(line);
+            float endX = tr.getCursorOffsetForIndex(editor.getText().getColumnCount(line));
+            float x = offset + endX + editor.getRowHeight() * 0.4f;
+            float y = (editor.getRowTop(visibleRow) + editor.getRowBottom(visibleRow)) / 2f - editor.getOffsetY()
+                    - (metricsLineNumber.descent - metricsLineNumber.ascent) / 2f - metricsLineNumber.ascent;
+            canvas.drawText(text, x, y, paintOther);
+        }
+    }
+
+    @NonNull
+    private android.graphics.Paint getFoldPaint() {
+        if (foldPaint == null) {
+            foldPaint = new android.graphics.Paint();
+            foldPaint.setStyle(android.graphics.Paint.Style.FILL);
+            foldPaint.setAntiAlias(true);
+        }
+        return foldPaint;
     }
 
     protected void drawFormatTip(Canvas canvas) {

@@ -849,11 +849,29 @@ public final class EditorTouchEventHandler implements GestureDetector.OnGestureL
         int line = IntPair.getFirst(res);
         int column = IntPair.getSecond(res);
         editor.performClick();
+        if (region == RegionResolverKt.REGION_FOLD_MARKER) {
+            int row = (int) ((e.getY() + editor.getOffsetY()) / editor.getRowHeight());
+            row = Math.max(0, Math.min(row, editor.getLayout().getRowCount() - 1));
+            var inf = editor.getLayout().getRowAt(row);
+            if (inf.isLeadingRow && editor.getFoldManager().isEnabledForRegions()
+                    && editor.getFoldManager().isRegionStart(inf.lineIndex)) {
+                editor.toggleFoldAt(inf.lineIndex);
+                return true;
+            }
+            // Tap inside the fold gutter but not on a marker: consume it so the
+            // caret does not jump.
+            return true;
+        }
         if (region == RegionResolverKt.REGION_SIDE_ICON) {
-            int row = (int) (e.getY() + editor.getOffsetX()) / editor.getRowHeight();
+            int row = (int) ((e.getY() + editor.getOffsetY()) / editor.getRowHeight());
             row = Math.max(0, Math.min(row, editor.getLayout().getRowCount() - 1));
             var inf = editor.getLayout().getRowAt(row);
             if (inf.isLeadingRow) {
+                // Code folding: tapping a fold marker toggles the block
+                if (editor.getFoldManager().isEnabledForRegions() && editor.getFoldManager().isRegionStart(inf.lineIndex)) {
+                    editor.toggleFoldAt(inf.lineIndex);
+                    return true;
+                }
                 var style = editor.getRenderer().getLineStyle(inf.lineIndex, LineSideIcon.class);
                 if (style != null) {
                     if ((editor.dispatchEvent(new SideIconClickEvent(editor, style)) & InterceptTarget.TARGET_EDITOR) != 0) {

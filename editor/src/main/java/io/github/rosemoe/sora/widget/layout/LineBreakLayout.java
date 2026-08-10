@@ -42,6 +42,7 @@ import io.github.rosemoe.sora.text.ContentLine;
 import io.github.rosemoe.sora.util.BlockIntList;
 import io.github.rosemoe.sora.util.IntPair;
 import io.github.rosemoe.sora.widget.CodeEditor;
+import io.github.rosemoe.sora.widget.CodeFoldManager;
 
 /**
  * Layout implementation of editor
@@ -155,7 +156,7 @@ public class LineBreakLayout extends AbstractLayout {
     @NonNull
     @Override
     public RowIterator obtainRowIterator(int initialRow, @Nullable SparseArray<ContentLine> preloadedLines) {
-        return new LineBreakLayoutRowItr(this, text, initialRow, preloadedLines);
+        return new LineBreakLayoutRowItr(this, text, initialRow, preloadedLines, editor.getFoldManager());
     }
 
     @Override
@@ -169,7 +170,7 @@ public class LineBreakLayout extends AbstractLayout {
 
     @Override
     public int getRowCount() {
-        return text.getLineCount();
+        return text.getLineCount() - editor.getFoldManager().getHiddenLineCount();
     }
 
     @Override
@@ -219,18 +220,19 @@ public class LineBreakLayout extends AbstractLayout {
     @Override
     public Row getRowAt(int rowIndex) {
         var row = new Row();
-        row.lineIndex = rowIndex;
+        row.lineIndex = editor.getFoldManager().getRealLine(rowIndex);
         row.startColumn = 0;
         row.isLeadingRow = true;
         row.isTrailingRow = true;
-        row.endColumn = text.getColumnCount(rowIndex);
-        row.inlayHints = getInlayHints(rowIndex);
+        row.endColumn = text.getColumnCount(row.lineIndex);
+        row.inlayHints = getInlayHints(row.lineIndex);
         return row;
     }
 
     @Override
     public int getRowIndexForPosition(int index) {
-        return editor.getText().getIndexer().getCharPosition(index).line;
+        var line = editor.getText().getIndexer().getCharPosition(index).line;
+        return editor.getFoldManager().getVisibleRow(line);
     }
 
     @Override
@@ -242,7 +244,7 @@ public class LineBreakLayout extends AbstractLayout {
 
     @Override
     public int getLineNumberForRow(int row) {
-        return Math.max(0, Math.min(row, text.getLineCount() - 1));
+        return Math.max(0, Math.min(editor.getFoldManager().getRealLine(row), text.getLineCount() - 1));
     }
 
     @Override
@@ -252,13 +254,14 @@ public class LineBreakLayout extends AbstractLayout {
 
     @Override
     public int getLayoutHeight() {
-        return text.getLineCount() * editor.getRowHeight();
+        return (text.getLineCount() - editor.getFoldManager().getHiddenLineCount()) * editor.getRowHeight();
     }
 
     @Override
     public long getCharPositionForLayoutOffset(float xOffset, float yOffset) {
         int lineCount = text.getLineCount();
-        int line = Math.min(lineCount - 1, Math.max((int) (yOffset / editor.getRowHeight()), 0));
+        int row = Math.min((text.getLineCount() - editor.getFoldManager().getHiddenLineCount()) - 1, Math.max((int) (yOffset / editor.getRowHeight()), 0));
+        int line = Math.min(lineCount - 1, editor.getFoldManager().getRealLine(row));
         var tr = editor.getRenderer().createTextRow(line);
         int res = tr.getIndexForCursorOffset(xOffset);
         return IntPair.pack(line, res);
@@ -270,7 +273,7 @@ public class LineBreakLayout extends AbstractLayout {
         if (dest == null || dest.length < 2) {
             dest = new float[2];
         }
-        dest[0] = editor.getRowBottom(line);
+        dest[0] = editor.getRowBottom(editor.getFoldManager().getVisibleRow(line));
         var tr = editor.getRenderer().createTextRow(line);
         dest[1] = tr.getCursorOffsetForIndex(column);
         return dest;
@@ -278,33 +281,42 @@ public class LineBreakLayout extends AbstractLayout {
 
     @Override
     public int getRowCountForLine(int line) {
-        return 1;
+        return editor.getFoldManager().isLineHidden(line) ? 0 : 1;
     }
 
     @Override
     public long getDownPosition(int line, int column) {
         int c_line = text.getLineCount();
-        if (line + 1 >= c_line) {
-            return IntPair.pack(line, text.getColumnCount(line));
-        } else {
-            int c_column = text.getColumnCount(line + 1);
-            if (column > c_column) {
-                column = c_column;
-            }
-            return IntPair.pack(line + 1, column);
+        var foldManager = editor.getFoldManager();
+        if (foldManager.isLineHidden(line)) {
+            var fold = foldManager.getFoldContaining(line);
+            line = fold != null ? fold.endLine : line;
         }
+        int nextRow = foldManager.getVisibleRow(line) + 1;
+        if (nextRow >= text.getLineCount() - foldManager.getHiddenLineCount()) {
+            return IntPair.pack(line, text.getColumnCount(line));
+        }
+        int target = foldManager.getRealLine(nextRow);
+        int c_column = text.getColumnCount(target);
+        if (column > c_column) {
+            column = c_column;
+        }
+        return IntPair.pack(target, column);
     }
 
     @Override
     public long getUpPosition(int line, int column) {
-        if (line - 1 < 0) {
+        var foldManager = editor.getFoldManager();
+        int prevRow = foldManager.getVisibleRow(line) - 1;
+        if (prevRow < 0) {
             return IntPair.pack(0, 0);
         }
-        int c_column = text.getColumnCount(line - 1);
+        int target = foldManager.getRealLine(prevRow);
+        int c_column = text.getColumnCount(target);
         if (column > c_column) {
             column = c_column;
         }
-        return IntPair.pack(line - 1, column);
+        return IntPair.pack(target, column);
     }
 
     public void reuse(Content text) {
@@ -332,14 +344,16 @@ public class LineBreakLayout extends AbstractLayout {
         private final Row result;
         private final int initRow;
         private final SparseArray<ContentLine> preloadedLines;
+        private final CodeFoldManager foldManager;
         private int currentRow;
         private final AbstractLayout layout;
 
-        LineBreakLayoutRowItr(AbstractLayout layout, @NonNull Content text, int initialRow, @Nullable SparseArray<ContentLine> preloadedLines) {
+        LineBreakLayoutRowItr(AbstractLayout layout, @NonNull Content text, int initialRow, @Nullable SparseArray<ContentLine> preloadedLines, @NonNull CodeFoldManager foldManager) {
             initRow = currentRow = initialRow;
             result = new Row();
             this.text = text;
             this.layout = layout;
+            this.foldManager = foldManager;
             result.isLeadingRow = true;
             result.isTrailingRow = true;
             result.startColumn = 0;
@@ -352,10 +366,10 @@ public class LineBreakLayout extends AbstractLayout {
             if (!hasNext()) {
                 throw new NoSuchElementException();
             }
-            result.lineIndex = currentRow;
-            var line = preloadedLines != null ? preloadedLines.get(currentRow) : null;
+            result.lineIndex = foldManager.getRealLine(currentRow);
+            var line = preloadedLines != null ? preloadedLines.get(result.lineIndex) : null;
             if (line == null) {
-                line = text.getLine(currentRow);
+                line = text.getLine(result.lineIndex);
             }
             result.endColumn = line.length();
             result.inlayHints = layout.getInlayHints(result.lineIndex);
@@ -365,7 +379,7 @@ public class LineBreakLayout extends AbstractLayout {
 
         @Override
         public boolean hasNext() {
-            return currentRow >= 0 && currentRow < text.getLineCount();
+            return currentRow >= 0 && currentRow < text.getLineCount() - foldManager.getHiddenLineCount();
         }
 
         @Override

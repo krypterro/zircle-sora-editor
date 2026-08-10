@@ -357,6 +357,8 @@ public class CodeEditor extends View implements ContentListener, Formatter.Forma
     private DirectAccessProps props;
     private Bundle extraArguments;
     private Styles textStyles;
+
+    private CodeFoldManager foldManager;
     private DiagnosticsContainer diagnostics;
     private InlayHintsContainer inlayHints;
     private HighlightTextContainer highlightTextContainer;
@@ -513,9 +515,18 @@ public class CodeEditor extends View implements ContentListener, Formatter.Forma
      */
     public float measureTextRegionOffset() {
         return isLineNumberEnabled() ?
-                measureLineNumber() + dividerMarginLeft + dividerMarginRight + dividerWidth +
+                measureFoldColumnWidth() + measureLineNumber() + dividerMarginLeft + dividerMarginRight + dividerWidth +
                         (renderer.hasSideHintIcons() ? getRowHeight() : 0) :
                 dpUnit * 5;
+    }
+
+    /**
+     * Width of the code-folding marker column in the gutter (left of line numbers).
+     * Non-zero only while folding is enabled for regions; matches the row height so
+     * the triangle markers are centered on each row.
+     */
+    public float measureFoldColumnWidth() {
+        return getFoldManager().isEnabledForRegions() ? getRowHeight() : 0f;
     }
 
     /**
@@ -1129,6 +1140,10 @@ public class CodeEditor extends View implements ContentListener, Formatter.Forma
             this.wordwrapRtlDisplaySupport = supportRtlRow;
             requestLayoutIfNeeded();
             createLayout();
+            if (wordwrap && foldManager != null && foldManager.isEnabled()) {
+                // Code folding is only supported in line-break (non-wordwrap) mode for now
+                foldManager.setEnabled(false);
+            }
             if (!wordwrap) {
                 renderContext.invalidateRenderNodes();
             }
@@ -4232,6 +4247,7 @@ public class CodeEditor extends View implements ContentListener, Formatter.Forma
     @UiThread
     public void setStyles(@Nullable Styles styles) {
         textStyles = styles;
+        getFoldManager().setRegions(styles == null ? null : styles.blocks);
         if (highlightCurrentBlock) {
             cursorPosition = findCursorBlock();
         }
@@ -4240,12 +4256,92 @@ public class CodeEditor extends View implements ContentListener, Formatter.Forma
         invalidate();
     }
 
+    /**
+     * @return the fold manager used to query and mutate code folding state
+     */
+    @NonNull
+    public CodeFoldManager getFoldManager() {
+        if (foldManager == null) {
+            foldManager = new CodeFoldManager(this);
+        }
+        return foldManager;
+    }
+
+    /**
+     * Enable or disable code folding. When disabled, all active folds are cleared.
+     */
+    @UiThread
+    public void setCodeFoldingEnabled(boolean enabled) {
+        getFoldManager().setEnabled(enabled);
+    }
+
+    /**
+     * @return whether code folding is currently enabled
+     */
+    public boolean isCodeFoldingEnabled() {
+        return getFoldManager().isEnabled();
+    }
+
+    /**
+     * Toggle the fold state of the region starting at the given line.
+     * Does nothing if the line is not a foldable region start.
+     *
+     * @return true if the fold state changed
+     */
+    @UiThread
+    public boolean toggleFoldAt(int line) {
+        boolean changed = getFoldManager().toggleFold(line);
+        if (changed) {
+            notifyFoldStateChanged();
+        }
+        return changed;
+    }
+
+    /**
+     * Fold or unfold every foldable region.
+     */
+    @UiThread
+    public void setAllFolds(boolean folded) {
+        var foldManager = getFoldManager();
+        if (folded) {
+            foldManager.foldAll();
+        } else {
+            foldManager.unfoldAll();
+        }
+        notifyFoldStateChanged();
+    }
+
+    /**
+     * Internal hook: the fold state changed, so refresh visible rows, clamp scroll and redraw.
+     */
+    void notifyFoldStateChanged() {
+        if (layout != null) {
+            // Keep the cursor visible if it landed inside a folded region
+            var cursor = getCursor();
+            var hiddenFold = getFoldManager().getFoldContaining(cursor.getLeftLine());
+            if (hiddenFold != null) {
+                int line = hiddenFold.startLine;
+                int column = Math.min(cursor.getLeftColumn(), text.getColumnCount(line));
+                setSelection(line, column);
+            }
+            renderer.updateTimestamp();
+            if (touchHandler != null) {
+                touchHandler.scrollBy(0, 0);
+            }
+            invalidate();
+        }
+    }
+
     @UiThread
     public void updateStyles(@NonNull Styles styles, @Nullable StyleUpdateRange range) {
         if (textStyles != styles || range == null) {
             setStyles(styles);
             return;
         }
+        // Incremental update path: the same Styles instance is reused, so setStyles()
+        // was not called and the fold manager's regions would go stale. Refresh them
+        // from the freshly recomputed blocks.
+        getFoldManager().setRegions(styles.blocks);
         if (highlightCurrentBlock) {
             cursorPosition = findCursorBlock();
         }
@@ -5225,6 +5321,7 @@ public class CodeEditor extends View implements ContentListener, Formatter.Forma
         renderContext.updateForInsertion(startLine, endLine);
         renderer.updateTimestamp();
         styleDelegate.onTextChange();
+        getFoldManager().onContentChanged(startLine, endLine, endLine - startLine);
         var start = text.getIndexer().getCharPosition(startLine, startColumn);
         var end = text.getIndexer().getCharPosition(endLine, endColumn);
 
@@ -5275,6 +5372,7 @@ public class CodeEditor extends View implements ContentListener, Formatter.Forma
         renderContext.updateForDeletion(startLine, endLine);
         renderer.updateTimestamp();
         styleDelegate.onTextChange();
+        getFoldManager().onContentChanged(startLine, endLine, -(endLine - startLine));
         var start = text.getIndexer().getCharPosition(startLine, startColumn);
         var end = start.fromThis();
         end.column = endColumn;
